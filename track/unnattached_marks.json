@@ -892,5 +892,17 @@
         "mark": "23.08",
         "date": "2026-05-08",
         "location": "Hayward Field"
+    },
+    {
+        "event": "PV",
+        "mark": "4.58",
+        "date": "2026-12-12",
+        "location": "Simi Valley"
+    },
+    {
+        "event": "300m",
+        "mark": "36.50",
+        "date": "2026-12-12",
+        "location": "Simi Valley"
     }
 ]
