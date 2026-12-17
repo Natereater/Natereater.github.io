@@ -22,7 +22,7 @@
     step: saved.step || 25,
     recent: saved.recent || [],
     list: saved.list || [],
-    myPRs: new Map(),
+    eqSex: null,     // tables used by Equivalents; starts on the converter's tables
   };
   const persist = () => T.store.set(LS, {
     sex: state.sex, event: state.event, mark: state.mark, tab: state.tab, fam: state.fam,
@@ -113,12 +113,13 @@
     if (state.pts != null) setFromPts(state.pts); else render();
   }
   function setSex(sex) {
-    const prevEvent = state.event;
     state.sex = sex;
+    state.eqSex = sex;
     let ev = state.event;
     if (!tbl(sex, ev)) ev = COUNTERPART[ev] && tbl(sex, COUNTERPART[ev]) ? COUNTERPART[ev] : '100m';
-    if (ev === prevEvent && state.mark != null) setFromMark(state.mark);
-    else { state.event = ev; if (state.pts != null) setFromPts(state.pts); else render(); }
+    state.event = ev;
+    // like switching events: the points stay put and the mark changes
+    if (state.pts != null) setFromPts(state.pts); else render();
   }
 
   /* ---------- Rendering ---------- */
@@ -130,8 +131,15 @@
     $('#evCode').textContent = m.short;
     $('#evFam').textContent = T.FAMILIES[m.fam].name + (m.indoor ? ' · indoor' : '');
     $('#evName').textContent = m.name;
-    const stepTxt = m.prec >= 1 ? '1' : '.01';
-    $('#markMinus').textContent = '−' + stepTxt; $('#markPlus').textContent = '+' + stepTxt;
+    // steppers: right-hand button always improves the mark (faster time, longer distance, higher score)
+    const stepTxt = m.prec >= 1 ? '1' : '.01', up = m.kind === 'time' ? -1 : 1;
+    const words = m.kind === 'time' ? ['Slower', 'Faster'] : m.kind === 'dist' ? ['Shorter', 'Longer'] : ['Lower', 'Higher'];
+    const sign = d => (d > 0 ? '+' : '−') + stepTxt;
+    const worse = $('#markWorse'), betterBtn = $('#markBetter');
+    worse.dataset.dir = String(-up); worse.textContent = sign(-up);
+    betterBtn.dataset.dir = String(up); betterBtn.textContent = sign(up);
+    worse.title = `${words[0]} (${sign(-up)})`; worse.setAttribute('aria-label', worse.title);
+    betterBtn.title = `${words[1]} (${sign(up)})`; betterBtn.setAttribute('aria-label', betterBtn.title);
     // mark field
     const fmtHint = m.kind === 'dist' ? 'metres or ft-in' : m.kind === 'score' ? 'score' : (m.prec >= 1 ? 'h:mm:ss' : distOf(ev) >= 500 ? 'm:ss.xx' : 'seconds');
     $('#markFmt').textContent = fmtHint;
@@ -163,21 +171,9 @@
     const adj = T.handTimeAdjust(ev);
     $('#handRow').hidden = !adj;
     $('#handAdj').textContent = adj ? `+${adj.toFixed(2)}s` : '';
-    renderPRChip();
     renderPanel();
     clearTimeout(urlTimer);
     urlTimer = setTimeout(() => { syncURL(); persist(); }, 250);
-  }
-
-  function renderPRChip() {
-    const ev = state.event;
-    const pr = state.sex === 'm' ? state.myPRs.get(ev) : null;
-    const chip = $('#myPR');
-    if (pr) {
-      chip.hidden = false;
-      chip.innerHTML = `<svg width="11" height="11"><use href="#i-star"/></svg>PR ${esc(fmtMark(pr.value, ev, true))} · ${pr.pts}`;
-      chip.title = `Nathaniel's PR — ${pr.date} · ${pr.location}. Click to load.`;
-    } else chip.hidden = true;
   }
 
   const desk = window.matchMedia('(min-width: 981px)');
@@ -243,12 +239,14 @@
   }
 
   function equivHTML() {
-    const evs = eventsFor(state.sex);
+    const sex = state.eqSex || state.sex, cross = sex !== state.sex;
+    const evs = eventsFor(sex);
     const fams = T.FAMILY_ORDER.filter(f => evs.some(e => e.fam === f));
     if (state.fam !== 'all' && !fams.includes(state.fam)) state.fam = 'all';
     const p = state.pts;
-    const showPR = state.sex === 'm' && state.myPRs.size > 0 && p != null;
-    let h = `<div class="p-head"><p>${p == null ? 'Enter a mark or points to see equivalents' : `Marks worth <b>${p} pts</b> // ${state.sex === 'm' ? 'men’s' : 'women’s'} tables`}</p></div>`;
+    const other = sex === 'm' ? 'women’s' : 'men’s';
+    const tog = `<button class="sex-tog${cross ? ' cross' : ''}" data-eqsex title="Show ${other} tables">${sex === 'm' ? 'Men’s' : 'Women’s'} tables<span aria-hidden="true">⇄</span></button>`;
+    let h = `<div class="p-head"><p>${p == null ? 'Enter a mark or points to see equivalents' : `Marks worth <b>${p} pts</b> //`} ${tog}</p></div>`;
     h += `<div class="fam-chips">` + [['all', 'All', null], ...fams.map(f => [f, T.FAMILIES[f].name, T.familyColor(f)])]
       .map(([k, l, c]) => `<button class="fam-chip" data-fam="${k}" aria-pressed="${state.fam === k}">${c ? `<i style="background:${c}"></i>` : ''}${esc(l)}</button>`).join('') + `</div>`;
     for (const f of fams) {
@@ -256,23 +254,17 @@
       const list = evs.filter(e => e.fam === f);
       h += `<div class="eq-group"><h4 class="eq-title">${esc(T.FAMILIES[f].name)}</h4>`;
       for (const e of list) {
-        const x = p == null ? null : T.markFor(tbl(state.sex, e.key), p, e.prec);
+        const x = p == null ? null : T.markFor(tbl(sex, e.key), p, e.prec);
         const sub = auxFor(e.key, x);
-        const pr = state.sex === 'm' ? state.myPRs.get(e.key) : null;
-        let prCell = '<span class="pr"></span>';
-        if (pr && p != null) {
-          const d = pr.pts - p;
-          prCell = `<span class="pr ${d > 0 ? 'up' : d < 0 ? 'down' : ''}" title="Your PR: ${esc(fmtMark(pr.value, e.key, true))} (${pr.pts} pts)">${d > 0 ? '+' : d < 0 ? '−' : '±'}${Math.abs(d)}</span>`;
-        }
-        h += `<button class="eq-row${e.key === state.event ? ' cur' : ''}" data-ev="${e.key}" title="Switch to ${esc(e.name)}">
+        h += `<button class="eq-row${!cross && e.key === state.event ? ' cur' : ''}" data-ev="${e.key}" title="Convert ${esc(e.name)}${cross ? ` (${other === 'men’s' ? 'women' : 'men'})` : ''}">
           ${T.eventIcon(e.key, 10)}<span class="code">${esc(e.short)}</span><span class="nm">${esc(e.name)}</span>
           <span class="mk">${esc(x == null ? '—' : T.formatMark(x, e.key))}${x != null && e.kind === 'dist' ? '<small>m</small>' : ''}</span>
-          <span class="aux">${esc(sub)}</span>${prCell}
+          <span class="aux">${esc(sub)}</span>
         </button>`;
       }
       h += `</div>`;
     }
-    if (showPR) h += `<div class="eq-legend">Right column: your PR minus ${p} pts · <span class="up">+ PR is better</span> · <span class="down">− PR is short</span></div>`;
+    if (cross) h += `<div class="eq-legend">Showing ${sex === 'm' ? 'men’s' : 'women’s'} tables for a ${state.sex === 'm' ? 'men’s' : 'women’s'} mark · click the header to switch back</div>`;
     return h;
   }
 
@@ -399,25 +391,6 @@
     history.replaceState(null, '', location.pathname + '?' + p.toString());
   }
 
-  /* ---------- Personal PRs from the marks page data ---------- */
-  async function loadMyPRs() {
-    try {
-      const files = ['high_school_marks.json', 'college_marks.json', 'unnattached_marks.json'];
-      const lists = await Promise.all(files.map(f => fetch(f).then(r => (r.ok ? r.json() : []))));
-      const best = new Map();
-      for (const r of lists.flat()) {
-        const t = tbl('m', r.event); if (!t) continue;
-        const value = T.parseMark(r.mark, r.event), pts = T.points(t, value);
-        if (pts == null) continue;
-        const b = best.get(r.event);
-        if (!b || pts > b.pts) best.set(r.event, { value, pts, date: r.date, location: r.location || '' });
-      }
-      state.myPRs = best;
-      renderPRChip();
-      renderPanel();
-    } catch (_) { /* optional */ }
-  }
-
   /* ---------- Wiring ---------- */
   function bind() {
     const sexSeg = T.initSeg($('#sexSeg'), state.sex, v => setSex(v));
@@ -481,7 +454,6 @@
       state.hand = e.target.checked;
       if (state.mark != null) setFromMark(state.mark); else render();
     });
-    $('#myPR').addEventListener('click', () => { const pr = state.myPRs.get(state.event); if (pr) { state.hand = false; $('#handIn').checked = false; setFromMark(pr.value); } });
     $('#copyBtn').addEventListener('click', () => state.pts == null ? T.toast('Enter a mark first') : copyText(currentText(), 'Result copied'));
     $('#shareBtn').addEventListener('click', async () => {
       syncURL();
@@ -502,11 +474,19 @@
     bindStepFields($('#panelBody'));
     (desk.addEventListener ? desk.addEventListener.bind(desk, 'change') : desk.addListener.bind(desk))(() => renderPanel());
     $('#panelBody').addEventListener('click', e => {
+      if (e.target.closest('[data-eqsex]')) { state.eqSex = (state.eqSex || state.sex) === 'm' ? 'w' : 'm'; renderPanel(); return; }
       const fam = e.target.closest('[data-fam]');
       if (fam) { state.fam = fam.dataset.fam; persist(); renderPanel(); return; }
       const card = e.target.closest('.eq-row[data-ev]');
       if (card) {
-        setEvent(card.dataset.ev);
+        const sex = state.eqSex || state.sex;
+        if (sex !== state.sex) { // convert the equivalent on the other tables: switch tables, keep points
+          state.sex = sex; bind.sexSeg.set(sex);
+          state.event = card.dataset.ev;
+          if (!T.handTimeAdjust(state.event)) { state.hand = false; $('#handIn').checked = false; }
+          state.recent = [state.event, ...state.recent.filter(x => x !== state.event)].slice(0, 6);
+          if (state.pts != null) setFromPts(state.pts); else render();
+        } else setEvent(card.dataset.ev);
         if (window.innerWidth <= 980) $('#hero').scrollIntoView({ behavior: 'smooth', block: 'start' });
         return;
       }
@@ -516,7 +496,7 @@
       if (load) {
         const s = state.list[+load.dataset.load];
         if (s) {
-          state.sex = s.sex; bind.sexSeg.set(s.sex);
+          state.sex = s.sex; state.eqSex = s.sex; bind.sexSeg.set(s.sex);
           state.event = s.event; state.hand = !!s.hand; $('#handIn').checked = state.hand;
           setFromMark(s.mark);
           if (window.innerWidth <= 980) $('#hero').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -553,6 +533,7 @@
     const q = new URLSearchParams(location.search);
     const sex = q.get('s') === 'w' ? 'w' : q.get('s') === 'm' ? 'm' : state.sex;
     state.sex = state.tables[sex] ? sex : 'm';
+    state.eqSex = state.sex;
     bind.sexSeg.set(state.sex);
     const ev = q.get('e');
     if (ev && tbl(state.sex, ev)) state.event = ev;
@@ -567,7 +548,6 @@
     } else if (qp != null && isFinite(+qp)) setFromPts(Math.max(0, Math.round(+qp)));
     else if (saved.mark != null && isFinite(saved.mark)) setFromMark(saved.mark);
     else setFromPts(900);
-    loadMyPRs();
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => bind.sexSeg.place());
   }
 

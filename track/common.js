@@ -5,23 +5,24 @@
 (function () {
   'use strict';
 
-  /* ---------- Event families (hue anchors, OKLCH) ---------- */
-  // Each event's colour is its family's hue, nudged lighter→deeper as the
-  // event gets longer (t from -1 to 1). Shapes separate events in a family.
+  /* ---------- Event families (OKLCH ramps) ---------- */
+  // Each family is a ramp from `a` (t = -1) to `b` (t = +1) in OKLCH [L, C, H];
+  // an event's colour sits on its family ramp at its `t`. Shapes separate
+  // neighbours within a family. Every event on the men's list has a fixed slot,
+  // so colours never shift when a new event first appears.
   const FAMILIES = {
-    sprint:   { name: 'Sprints',        L: 0.70, C: 0.130, H: 248 },
-    hurdle:   { name: 'Hurdles',        L: 0.70, C: 0.150, H: 338 },
-    distance: { name: 'Middle & Long',  L: 0.73, C: 0.140, H: 150 },
-    road:     { name: 'Road',           L: 0.72, C: 0.100, H: 120 },
-    jump:     { name: 'Jumps',          L: 0.72, C: 0.150, H: 48 },
-    throw:    { name: 'Throws',         L: 0.82, C: 0.130, H: 90 },
-    multi:    { name: 'Combined',       L: 0.92, C: 0.020, H: 95 },
-    relay:    { name: 'Relays',         L: 0.79, C: 0.095, H: 200 },
+    sprint:   { name: 'Sprints',       a: [0.84, 0.095, 268], b: [0.62, 0.130, 228] }, // periwinkle → teal-blue
+    hurdle:   { name: 'Hurdles',       a: [0.82, 0.110, 324], b: [0.60, 0.190, 362] }, // orchid → raspberry
+    distance: { name: 'Middle & Long', a: [0.87, 0.105, 178], b: [0.60, 0.165, 112] }, // aqua-green → lime
+    road:     { name: 'Road',          a: [0.70, 0.085, 58],  b: [0.54, 0.095, 44] },  // sand → clay
+    jump:     { name: 'Jumps',         a: [0.635, 0.205, 27], b: [0.81, 0.155, 64] },  // red → golden orange
+    throw:    { name: 'Throws',        a: [0.92, 0.100, 88],  b: [0.78, 0.165, 108] }, // cream → citron
+    multi:    { name: 'Combined',      a: [0.95, 0.012, 95],  b: [0.82, 0.020, 95] },  // bone
+    relay:    { name: 'Relays',        a: [0.76, 0.065, 296], b: [0.56, 0.090, 290] }, // steel violet
   };
   const FAMILY_ORDER = ['sprint', 'hurdle', 'distance', 'road', 'jump', 'throw', 'multi', 'relay'];
 
   // kind: time | dist | score.  prec: rounding step for marks (seconds/metres/points)
-  // sex: which tables exist ('mw' both, 'm', 'w')
   const E = (key, name, short, fam, shape, t, kind, extra) =>
     Object.assign({ key, name, short, fam, shape, t, kind, prec: kind === 'score' ? 1 : 0.01 }, extra || {});
 
@@ -38,38 +39,38 @@
     E('300mH', '300m Hurdles', '300mH', 'hurdle', 'square',    0.35, 'time'),
     E('400mH', '400m Hurdles', '400mH', 'hurdle', 'diamond',   1.0, 'time'),
 
-    E('500m',    '500 Metres',          '500m',   'distance', 'tridown', -1.0, 'time'),
+    E('500m',    '500 Metres',          '500m',   'distance', 'hex',     -1.0, 'time'),
     E('600m',    '600 Metres',          '600m',   'distance', 'tridown', -0.85, 'time'),
     E('800m',    '800 Metres',          '800m',   'distance', 'circle',  -0.6, 'time'),
-    E('1000m',   '1000 Metres',         '1000m',  'distance', 'hex',     -0.4, 'time'),
-    E('1500m',   '1500 Metres',         '1500m',  'distance', 'square',  -0.2, 'time'),
-    E('mile',    'Mile',                'Mile',   'distance', 'diamond',  0.0, 'time'),
-    E('2K',      '2000 Metres',         '2000m',  'distance', 'hex',      0.15, 'time'),
-    E('3K',      '3000 Metres',         '3000m',  'distance', 'triangle', 0.3, 'time'),
-    E('2_mile',  'Two Miles',           '2 Mile', 'distance', 'star',     0.45, 'time'),
-    E('5K',      '5000 Metres',         '5000m',  'distance', 'triangle', 0.6, 'time'),
-    E('10K',     '10,000 Metres',       '10,000m','distance', 'star',     0.8, 'time'),
-    E('2000mSC', '2000m Steeplechase',  '2000mSC','distance', 'square',   0.5, 'time'),
-    E('3000mSC', '3000m Steeplechase',  '3000mSC','distance', 'diamond',  1.0, 'time'),
+    E('1000m',   '1000 Metres',         '1000m',  'distance', 'cross',   -0.42, 'time'),
+    E('1500m',   '1500 Metres',         '1500m',  'distance', 'square',  -0.22, 'time'),
+    E('mile',    'Mile',                'Mile',   'distance', 'hex',     -0.05, 'time'),
+    E('2K',      '2000 Metres',         '2000m',  'distance', 'triangle', 0.1, 'time'),
+    E('3K',      '3000 Metres',         '3000m',  'distance', 'star',     0.25, 'time'),
+    E('2_mile',  'Two Miles',           '2 Mile', 'distance', 'tridown',  0.4, 'time'),
+    E('5K',      '5000 Metres',         '5000m',  'distance', 'diamond',  0.6, 'time'),
+    E('10K',     '10,000 Metres',       '10,000m','distance', 'circle',   0.8, 'time'),
+    E('2000mSC', '2000m Steeplechase',  '2000mSC','distance', 'cross',    0.5, 'time'),
+    E('3000mSC', '3000m Steeplechase',  '3000mSC','distance', 'square',   1.0, 'time'),
 
-    E('half_marathon', 'Half Marathon', 'Half',     'road', 'circle',  -0.6, 'time', { prec: 1 }),
-    E('marathon',      'Marathon',      'Marathon', 'road', 'square',   0.2, 'time', { prec: 1 }),
+    E('half_marathon', 'Half Marathon', 'Half',     'road', 'circle',  -1.0, 'time', { prec: 1 }),
+    E('marathon',      'Marathon',      'Marathon', 'road', 'square',   0.0, 'time', { prec: 1 }),
     E('100K',          '100 km',        '100km',    'road', 'diamond',  1.0, 'time', { prec: 1 }),
 
-    E('HJ', 'High Jump',   'HJ', 'jump', 'triangle', -1.0, 'dist'),
-    E('PV', 'Pole Vault',  'PV', 'jump', 'circle',   -0.25, 'dist'),
-    E('LJ', 'Long Jump',   'LJ', 'jump', 'square',    0.35, 'dist'),
-    E('TJ', 'Triple Jump', 'TJ', 'jump', 'diamond',   1.0, 'dist'),
+    E('PV', 'Pole Vault',  'PV', 'jump', 'circle',   -1.0, 'dist'),
+    E('LJ', 'Long Jump',   'LJ', 'jump', 'square',   -0.33, 'dist'),
+    E('TJ', 'Triple Jump', 'TJ', 'jump', 'diamond',   0.33, 'dist'),
+    E('HJ', 'High Jump',   'HJ', 'jump', 'triangle',  1.0, 'dist'),
 
     E('SP', 'Shot Put',     'SP', 'throw', 'circle',   -1.0, 'dist'),
-    E('DT', 'Discus Throw', 'DT', 'throw', 'square',   -0.3, 'dist'),
-    E('HT', 'Hammer Throw', 'HT', 'throw', 'diamond',   0.3, 'dist'),
+    E('DT', 'Discus Throw', 'DT', 'throw', 'square',   -0.33, 'dist'),
+    E('HT', 'Hammer Throw', 'HT', 'throw', 'diamond',   0.33, 'dist'),
     E('JT', 'Javelin Throw','JT', 'throw', 'triangle',  1.0, 'dist'),
 
     E('decathlon',   'Decathlon',             'Dec',  'multi', 'star', 0.0, 'score'),
     E('heptathlon',  'Heptathlon',            'Hep',  'multi', 'star', 0.0, 'score'),
-    E('indoor_hep',  'Heptathlon (indoor)',   'iHep', 'multi', 'star', 0.6, 'score', { indoor: true }),
-    E('indoor_pent', 'Pentathlon (indoor)',   'iPen', 'multi', 'star', 0.6, 'score', { indoor: true }),
+    E('indoor_hep',  'Heptathlon (indoor)',   'iHep', 'multi', 'hex',  1.0, 'score', { indoor: true }),
+    E('indoor_pent', 'Pentathlon (indoor)',   'iPen', 'multi', 'hex',  1.0, 'score', { indoor: true }),
 
     E('4x1', '4×100m Relay', '4×100', 'relay', 'circle', -1.0, 'time'),
     E('4x2', '4×200m Relay', '4×200', 'relay', 'square',  0.0, 'time'),
@@ -80,7 +81,7 @@
   function eventMeta(key) {
     let e = EVENT_BY_KEY.get(key);
     if (!e) { // unknown event: neutral grey circle so nothing breaks
-      e = E(key, key, key, 'multi', 'circle', 0, 'time', { order: 999 });
+      e = E(key, key, key, 'multi', 'circle', 0, 'time', { order: 999, unknown: true });
       EVENT_BY_KEY.set(key, e);
     }
     return e;
@@ -105,14 +106,19 @@
     }).join('');
   }
   const colorCache = new Map();
+  function rampColor(fam, t) {
+    const f = FAMILIES[fam], u = (Math.max(-1, Math.min(1, t)) + 1) / 2;
+    const at = i => f.a[i] + (f.b[i] - f.a[i]) * u;
+    return oklchToHex(at(0), at(1), at(2));
+  }
   function eventColor(key) {
     if (colorCache.has(key)) return colorCache.get(key);
-    const e = eventMeta(key), f = FAMILIES[e.fam];
-    const c = oklchToHex(f.L - 0.075 * e.t, f.C, f.H + 16 * e.t);
+    const e = eventMeta(key);
+    const c = EVENT_BY_KEY.has(key) && !e.unknown ? rampColor(e.fam, e.t) : '#8a8984';
     colorCache.set(key, c);
     return c;
   }
-  function familyColor(fam) { const f = FAMILIES[fam]; return oklchToHex(f.L, f.C, f.H); }
+  function familyColor(fam) { return rampColor(fam, 0); }
   function hexToRgba(hex, a) {
     const n = parseInt(hex.slice(1), 16);
     return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`;
@@ -130,6 +136,11 @@
       case 'triangle': { const R = r * 1.555; return poly(3, R, -Math.PI / 2).map(([x, y]) => [x, y + R * 0.18]); }
       case 'tridown': { const R = r * 1.555; return poly(3, R, Math.PI / 2).map(([x, y]) => [x, y - R * 0.18]); }
       case 'hex': return poly(6, r * 1.1, 0);
+      case 'cross': { // plus sign, equal area to the circle
+        const R = r * 1.25, w = r * 0.4;
+        return [[cx - w, cy - R], [cx + w, cy - R], [cx + w, cy - w], [cx + R, cy - w], [cx + R, cy + w], [cx + w, cy + w],
+          [cx + w, cy + R], [cx - w, cy + R], [cx - w, cy + w], [cx - R, cy + w], [cx - R, cy - w], [cx - w, cy - w]];
+      }
       case 'star': {
         const pts = [], R = r * 1.55, ri = R * 0.48;
         for (let i = 0; i < 10; i++) {

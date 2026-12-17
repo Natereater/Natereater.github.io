@@ -24,10 +24,13 @@
     { key: 'unattached', file: 'unnattached_marks.json', label: 'Unattached' },
   ];
   const SOURCE_LABEL = Object.fromEntries(SOURCES.map(s => [s.key, s.label]));
+  const TWO_DAY = new Set(['decathlon', 'heptathlon', 'indoor_hep']);
   const OPTS = [
     { key: 'prLabels', label: 'Label PRs', sub: 'Name each event’s best mark on the chart', def: true },
+    { key: 'markLabels', label: 'Label marks up close', sub: 'Mark beside every dot when one event is on screen, or once zoomed in', def: true },
     { key: 'prLines', label: 'PR progressions', sub: 'Step line tracing each event’s PR', def: false },
     { key: 'prsOnly', label: 'PRs only', sub: 'Only marks that were a PR when set', def: false },
+    { key: 'noRelays', label: 'Hide relays', sub: 'Remove relays from the chart, legend & stats', def: false },
     { key: 'eras', label: 'Era bands', sub: 'Shade high school & college years', def: true },
     { key: 'shapes', label: 'Marker shapes', sub: 'A distinct shape per event in a family', def: true },
   ];
@@ -35,7 +38,7 @@
   const LS = 'nr-track-marks-v1';
   const saved = T.store.get(LS, {});
   const state = {
-    marks: [], eraSet: [], vis: [], chain: new Set(), best: new Map(), counts: new Map(), meets: new Map(),
+    all: [], marks: [], eraSet: [], vis: [], visSet: new Set(), visEvents: 0, chain: new Set(), best: new Map(), counts: new Map(), meets: new Map(),
     eventsPresent: [], eras: [], tables: null,
     hidden: new Set(saved.hidden || []),
     era: saved.era || 'all',
@@ -43,14 +46,14 @@
     legendOpen: saved.legendOpen != null ? saved.legendOpen : !isMobile(),
     statsOpen: false,
     statsTab: saved.statsTab || 'overview',
-    scope: 'all', topN: saved.topN || 3, evSort: saved.evSort || 'topn', topMode: 'all', topCount: saved.topCount || 25, openEvent: null,
+    scope: 'all', topN: saved.topN || 3, evSort: saved.evSort || 'topn', topMode: saved.topMode || 'all', topYear: null, topCount: saved.topCount || 25, openEvent: null,
     view: null, full: null, cursor: null,
     hover: null, pinned: null, hlEvent: null, box: null,
     bandHits: [],
   };
   const persist = () => T.store.set(LS, {
     hidden: [...state.hidden], era: state.era, opts: state.opts, legendOpen: state.legendOpen,
-    statsTab: state.statsTab, topN: state.topN, evSort: state.evSort, topCount: state.topCount,
+    statsTab: state.statsTab, topN: state.topN, evSort: state.evSort, topCount: state.topCount, topMode: state.topMode,
   });
 
   /* ---------- DOM ---------- */
@@ -97,6 +100,17 @@
     if (k === 'score') return (d >= 0 ? '+' : '−') + T.fmtInt(Math.abs(d));
     return (d <= 0 ? '−' : '+') + T.formatTime(Math.abs(d), 0.01) + 's';
   }
+  // Ranking: points first; equal points fall back to the mark itself (same event only),
+  // so a 1-point-better decathlon that scores the same WA points is still a PR.
+  const mkey = m => Math.round(m.value * 1000);
+  const markBeats = (a, b) => (a.meta.kind === 'time' ? mkey(a) < mkey(b) : mkey(a) > mkey(b));
+  const better = (a, b) => a.pts > b.pts || (a.pts === b.pts && a.event === b.event && markBeats(a, b));
+  const sameMark = (a, b) => a.pts === b.pts && mkey(a) === mkey(b);
+  function cmpBest(a, b) {
+    if (b.pts !== a.pts) return b.pts - a.pts;
+    if (a.event === b.event && mkey(a) !== mkey(b)) return markBeats(a, b) ? -1 : 1;
+    return a.t - b.t;
+  }
   const calcLink = m => `points.html?s=m&e=${encodeURIComponent(m.event)}&m=${encodeURIComponent(m.meta.kind === 'score' ? String(m.value) : m.markStr)}`;
 
   /* ==========================================================================
@@ -141,29 +155,43 @@
     }
     marks.sort((a, b) => a.t - b.t);
     marks.forEach((m, i) => { m.id = i; m.meetKey = m.dateStr + '|' + m.location; });
+    // Two-day multis: the day before a decathlon / heptathlon at the same venue is the same meet
+    const byDay = groupBy(marks, m => m.day0);
+    for (const mm of marks) {
+      if (!TWO_DAY.has(mm.event)) continue;
+      const d = new Date(mm.day0); d.setDate(d.getDate() - 1);
+      for (const o of byDay.get(d.getTime()) || []) if (!o.location || !mm.location || o.location === mm.location) o.meetKey = mm.meetKey;
+    }
 
-    // Global facts per event
+    // Global facts per event (on every mark, relays included)
     const byEv = groupBy(marks, m => m.event);
     for (const arr of byEv.values()) {
       let best = null;
       for (const m of arr) {
-        m.wasPR = !best || m.pts > best.pts;
+        m.wasPR = !best || better(m, best);
         if (m.wasPR) { m.prevPR = best; best = m; }
       }
-      const sorted = [...arr].sort((a, b) => b.pts - a.pts || a.t - b.t);
-      let rank = 0, lastPts = null;
-      sorted.forEach((m, i) => { if (m.pts !== lastPts) { rank = i + 1; lastPts = m.pts; } m.rank = rank; });
+      const sorted = [...arr].sort(cmpBest);
+      let rank = 0, last = null;
+      sorted.forEach((m, i) => { if (!last || !sameMark(m, last)) { rank = i + 1; last = m; } m.rank = rank; });
       const pr = sorted[0];
       const sbByYear = new Map();
       for (const m of sorted) if (!sbByYear.has(m.year)) sbByYear.set(m.year, m);
       for (const m of arr) {
-        m.isPR = m === pr; m.eqPR = !m.isPR && m.pts === pr.pts; m.pr = pr; m.nEvent = arr.length;
+        m.isPR = m === pr; m.eqPR = !m.isPR && sameMark(m, pr); m.pr = pr; m.nEvent = arr.length;
         m.isSB = sbByYear.get(m.year) === m;
       }
     }
-    state.meets = groupBy(marks, m => m.meetKey);
+    state.all = marks;
+    applyBase();
+  }
+
+  // The working set every view reads from: all marks, minus relays when hidden
+  function applyBase() {
+    const marks = state.opts.noRelays ? state.all.filter(m => m.meta.fam !== 'relay') : state.all;
     state.marks = marks;
-    state.eventsPresent = [...byEv.keys()].sort((a, b) => T.eventMeta(a).order - T.eventMeta(b).order);
+    state.meets = groupBy(marks, m => m.meetKey);
+    state.eventsPresent = [...new Set(marks.map(m => m.event))].sort((a, b) => T.eventMeta(a).order - T.eventMeta(b).order);
 
     // Era bands
     const ext = key => { const a = marks.filter(m => m.source === key); return a.length ? [a[0].day0, a[a.length - 1].day0] : null; };
@@ -190,11 +218,12 @@
     for (const m of eraSet) {
       counts.set(m.event, (counts.get(m.event) || 0) + 1);
       const b = best.get(m.event);
-      if (!b || m.pts > b.pts) { chain.add(m); best.set(m.event, m); }
+      if (!b || better(m, b)) { chain.add(m); best.set(m.event, m); }
     }
     state.eraSet = eraSet; state.chain = chain; state.best = best; state.counts = counts;
     state.vis = eraSet.filter(m => !state.hidden.has(m.event) && (!state.opts.prsOnly || chain.has(m)));
-    const visSet = new Set(state.vis);
+    const visSet = state.visSet = new Set(state.vis);
+    state.visEvents = new Set(state.vis.map(m => m.event)).size;
     if (state.pinned && !visSet.has(state.pinned)) unpin();
     if (state.hover && !visSet.has(state.hover)) state.hover = null;
     updateSubtitle();
@@ -266,7 +295,18 @@
     if (p >= 1) { anim = null; onViewChanged(); return false; }
     return true;
   }
-  const fitVisible = () => animateTo(fitDomain(state.vis.length ? state.vis : state.marks));
+  // room above a top mark so its label and reticle clear the frame
+  const headroom = p => p + Math.max(24, p * 0.07);
+  function fitTarget() {
+    const list = state.vis.length ? state.vis : state.marks;
+    const d = fitDomain(list);
+    // a single event: zero the base, top just over that event's best
+    if (list.length && new Set(list.map(m => m.event)).size === 1) {
+      d.y0 = 0; d.y1 = headroom(Math.max(...list.map(m => m.pts)));
+    }
+    return d;
+  }
+  const fitVisible = () => animateTo(fitTarget());
 
   /* ==========================================================================
      Rendering — flat, hairline, mono
@@ -310,7 +350,7 @@
     ctx.beginPath(); ctx.rect(G.l + 1, G.t - 2, G.r - G.l - 1, G.b - G.t + 2); ctx.clip();
     drawPRLines(G);
     drawMarks(G);
-    if (state.opts.prLabels) drawPRLabels(G);
+    drawLabels(G);
     drawFocus(G);
     ctx.restore();
 
@@ -591,41 +631,61 @@
     ctx.globalAlpha = 1;
   }
 
-  function drawPRLabels(G) {
-    const r = markRadius(G);
-    const placed = [];
-    const list = [...state.best.values()]
-      .filter(m => !state.hidden.has(m.event) && state.vis.includes(m))
-      .sort((a, b) => b.pts - a.pts);
-    ctx.font = `500 ${G.m ? 10 : 10.5}px ${MONO}`;
-    ctx.textBaseline = 'middle';
-    for (const m of list) {
-      if (state.hlEvent && m.event !== state.hlEvent) continue;
-      const x = sx(G, m.t), y = sy(G, m.pts);
-      if (x < G.l || x > G.r || y < G.t || y > G.b) continue;
-      const text = `${m.meta.short} ${markText(m, true)}`;
-      const w = ctx.measureText(text).width, h = 14, gap = r + 7, dg = r + 3;
+  // Labels: each event's PR (option), then every other mark:
+  //   · only one event on screen (soloed, or zoomed onto one event) → always shown
+  //   · several events → fade in once zoomed past LABEL_PPD px/day
+  // Labels never cover another dot or label; ones that don't fit are skipped.
+  const LABEL_PPD = [3.5, 7];
+  function drawLabels(G) {
+    const r = markRadius(G), placed = [], scr = state.scr || [], hl = state.hlEvent;
+    const ppd = (G.r - G.l) / ((state.view.x1 - state.view.x0) / DAY);
+    const oneEvent = scr.length > 0 && scr.every(p => p.m.event === scr[0].m.event);
+    const fade = !state.opts.markLabels ? 0 : oneEvent ? 1
+      : clamp((ppd - LABEL_PPD[0]) / (LABEL_PPD[1] - LABEL_PPD[0]), 0, 1);
+    const rr = r + 1.5;
+    const put = (m, x, y, text, font, color, alpha) => {
+      ctx.font = font;
+      const w = ctx.measureText(text).width, h = 13, gap = r + 6, dg = r + 2.5;
       const cands = [
         [x + gap, y - h / 2], [x - gap - w, y - h / 2],
         [x - w / 2, y - gap - h], [x - w / 2, y + gap],
         [x + dg, y - dg - h], [x + dg, y + dg], [x - dg - w, y - dg - h], [x - dg - w, y + dg],
       ];
-      const scr = state.scr || [], rr = r + 1.5;
       for (const [lx, ly] of cands) {
         if (lx < G.l + 3 || lx + w > G.r - 2 || ly < G.t || ly + h > G.b - 2) continue;
         const box = { x0: lx - 3, y0: ly - 1, x1: lx + w + 3, y1: ly + h + 1 };
         if (placed.some(p => !(box.x1 < p.x0 || box.x0 > p.x1 || box.y1 < p.y0 || box.y0 > p.y1))) continue;
         if (scr.some(p => p.m !== m && p.x > box.x0 - rr && p.x < box.x1 + rr && p.y > box.y0 - rr && p.y < box.y1 + rr &&
-          (!state.hlEvent || p.m.event === state.hlEvent))) continue;
+          (!hl || p.m.event === hl))) continue;
         placed.push(box);
+        ctx.globalAlpha = alpha;
         ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(12,12,12,0.94)'; ctx.lineJoin = 'round';
-        ctx.textAlign = 'left';
+        ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
         ctx.strokeText(text, lx, ly + h / 2);
-        ctx.fillStyle = ink(0.88);
-        ctx.fillText(text, lx, ly + h / 2);
-        break;
+        ctx.fillStyle = color; ctx.fillText(text, lx, ly + h / 2);
+        ctx.globalAlpha = 1;
+        return true;
+      }
+      return false;
+    };
+    const inPlot = (x, y) => x >= G.l && x <= G.r && y >= G.t && y <= G.b;
+    const done = new Set();
+    if (state.opts.prLabels) {
+      const prFont = `500 ${G.m ? 10 : 10.5}px ${MONO}`;
+      const list = [...state.best.values()].filter(m => !state.hidden.has(m.event) && state.visSet.has(m) && (!hl || m.event === hl))
+        .sort((a, b) => b.pts - a.pts);
+      for (const m of list) {
+        const x = sx(G, m.t), y = sy(G, m.pts);
+        if (!inPlot(x, y)) continue;
+        done.add(m);
+        put(m, x, y, `${m.meta.short} ${markText(m, true)}`, prFont, ink(0.88), 1);
       }
     }
+    if (fade <= 0.01) return;
+    const font = `400 ${G.m ? 9.5 : 10}px ${MONO}`;
+    const rest = scr.filter(p => !done.has(p.m) && (!hl || p.m.event === hl) && inPlot(p.x, p.y))
+      .sort((a, b) => (b.m.wasPR - a.m.wasPR) || b.m.pts - a.m.pts);
+    for (const p of rest) put(p.m, p.x, p.y, markText(p.m, true), font, p.m.wasPR ? ink(0.78) : ink(0.58), fade);
   }
 
   // HUD reticle: dashed leaders to both axes + corner brackets around the mark
@@ -817,7 +877,10 @@
       kvRow('Era', esc(SOURCE_LABEL[m.source])),
       kvRow('Rank', `#${m.rank} / ${m.nEvent}`),
     ];
-    if (!m.isPR && !m.eqPR) rows.push(kvRow('Δ PR', `−${m.pr.pts - m.pts} pts`, 'neg'));
+    if (!m.isPR && !m.eqPR) {
+      const dp = m.pr.pts - m.pts;
+      rows.push(kvRow('Δ PR', `${dp ? '−' + dp : '±0'} pts · ${esc(markDiff(m.value, m.pr.value, m.event))}`, 'neg'));
+    }
     if (m.wasPR && m.prevPR) rows.push(kvRow('Δ prev PR', esc(markDiff(m.value, m.prevPR.value, m.event)), 'pos'));
     if (m.wasPR && !m.prevPR) rows.push(kvRow('Note', 'First mark'));
     let html = `
@@ -831,7 +894,7 @@
     if (pinned) {
       const meet = (state.meets.get(m.meetKey) || []);
       if (meet.length > 1) {
-        html += `<div class="tt-sec lbl">// Same meet · ${meet.length} marks</div><div class="tt-meet scroll">` +
+        html += `<div class="tt-sec lbl">// Same meet · ${meet.length} marks${meet[0].day0 !== meet[meet.length - 1].day0 ? ' · 2 days' : ''}</div><div class="tt-meet scroll">` +
           meet.map(o => `<button data-mark="${o.id}" class="${o === m ? 'cur' : ''}">${T.eventIcon(o.event, 10)}<span>${esc(o.meta.short)}</span><span class="m">${esc(markText(o, true))}</span><span class="p">${o.pts}</span></button>`).join('') +
           `</div>`;
       }
@@ -1209,7 +1272,8 @@
   function setOpt(key, val) {
     state.opts[key] = val;
     const box = $(`[data-opt="${key}"]`); if (box) box.checked = val;
-    if (key === 'prsOnly') afterFilterChange(); else { persist(); requestDraw(); }
+    if (key === 'noRelays') { applyBase(); afterFilterChange(); T.toast(val ? 'Relays hidden' : 'Relays shown'); }
+    else if (key === 'prsOnly') afterFilterChange(); else { persist(); requestDraw(); }
   }
   function updateSubtitle() {
     if (!state.marks.length) return;
@@ -1218,7 +1282,7 @@
     const y0 = list.length ? new Date(list[0].day0).getFullYear() : '';
     const y1 = list.length ? new Date(list[list.length - 1].day0).getFullYear() : '';
     const filtered = list.length !== state.marks.length;
-    $('#subtitle').textContent = `${list.length}${filtered ? ' of ' + state.marks.length : ''} marks · ${evs} events · ${y0}${y1 !== y0 ? '–' + y1 : ''} · World Athletics points`;
+    $('#subtitle').textContent = `${list.length}${filtered ? ' of ' + state.marks.length : ''} marks · ${evs} event${evs === 1 ? '' : 's'} · ${y0}${y1 !== y0 ? '–' + y1 : ''} · World Athletics points`;
   }
 
   function togglePopover(force) {
@@ -1269,14 +1333,14 @@
     const byEv = groupBy(list, m => m.event);
     const events = [];
     for (const [ev, arr] of byEv) {
-      const sorted = [...arr].sort((a, b) => b.pts - a.pts || a.t - b.t);
+      const sorted = [...arr].sort(cmpBest);
       const top = sorted.slice(0, N);
       const ptsArr = arr.map(m => m.pts).sort((a, b) => a - b);
       const mean = ptsArr.reduce((s, x) => s + x, 0) / ptsArr.length;
       const sd = Math.sqrt(ptsArr.reduce((s, x) => s + (x - mean) ** 2, 0) / ptsArr.length);
       const median = ptsArr.length % 2 ? ptsArr[(ptsArr.length - 1) / 2] : (ptsArr[ptsArr.length / 2 - 1] + ptsArr[ptsArr.length / 2]) / 2;
-      let run = -1, prs = 0; const chain = [];
-      for (const m of arr) if (m.pts > run) { run = m.pts; prs++; chain.push(m); }
+      let run = null, prs = 0; const chain = [];
+      for (const m of arr) if (!run || better(m, run)) { run = m; prs++; chain.push(m); }
       const sbs = new Map();
       for (const m of sorted) if (!sbs.has(m.year)) sbs.set(m.year, m);
       events.push({
@@ -1291,7 +1355,7 @@
     events.sort((a, b) => a.meta.order - b.meta.order);
     const years = groupBy(list, m => m.year);
     const seasons = [...years.entries()].map(([year, arr]) => {
-      const sorted = [...arr].sort((a, b) => b.pts - a.pts);
+      const sorted = [...arr].sort(cmpBest);
       const top5 = sorted.slice(0, 5);
       const prs = arr.filter(m => m.wasPR).length;
       return { year, arr, n: arr.length, best: sorted[0], avg5: top5.reduce((s, m) => s + m.pts, 0) / top5.length, prs, events: new Set(arr.map(m => m.event)).size };
@@ -1308,20 +1372,34 @@
     if (!list.length) { statsBody.innerHTML = `<div class="empty-note">[ No marks in view ]<br>Zoom out or set scope to All</div>`; return; }
     const S = computeStats(list);
     const scroll = statsBody.scrollTop;
+    const before = new Map($$('[data-flip]', statsBody).map(el => [el.dataset.flip, el.getBoundingClientRect().top]));
     statsBody.innerHTML = state.statsTab === 'events' ? statsEvents(S)
       : state.statsTab === 'seasons' ? statsSeasons(S)
       : state.statsTab === 'top' ? statsTop(S) : statsOverview(S);
     statsBody.scrollTop = scroll;
+    flip(before);
     $$('.seg[data-seg]', statsBody).forEach(seg => {
       const key = seg.dataset.seg;
       T.initSeg(seg, String(state[key]), v => { state[key] = isNaN(+v) ? v : +v; persist(); renderStats(); });
     });
-    if (refocus) {
+    if (refocus && refocus.startsWith('yr:')) { const b = $(`[data-topyear="${refocus.slice(3)}"]`, statsBody); if (b) b.focus(); }
+    else if (refocus) {
       const inp = $(`[data-nf="${refocus}"] input`, statsBody);
       if (inp) { inp.focus(); const n = inp.value.length; inp.setSelectionRange(n, n); }
     }
   }
+  function flip(before) {
+    if (!before.size || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    for (const el of $$('[data-flip]', statsBody)) {
+      const y0 = before.get(el.dataset.flip);
+      if (y0 == null) continue;
+      const dy = y0 - el.getBoundingClientRect().top;
+      if (Math.abs(dy) < 1) continue;
+      el.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 340, easing: 'cubic-bezier(.2,.7,.2,1)' });
+    }
+  }
 
+  const meetDates = arr => { const a = arr[0].day0, b = arr[arr.length - 1].day0; return a === b ? iso(a) : `${iso(a)} → ${iso(b).slice(5)}`; };
   const sec = (title, right) => `<div class="s-sec"><span class="lbl">${title}</span>${right || ''}</div>`;
   // segmented meter; widths snap to whole cells where CSS round() is supported
   const meterW = f => { const p = (clamp(f, 0, 1) * 100).toFixed(2); return `width:${p}%;width:round(down,${p}%,5px)`; };
@@ -1333,7 +1411,7 @@
 
   function statsOverview(S) {
     const { list, events, seasons, meets } = S;
-    const best = [...list].sort((a, b) => b.pts - a.pts || a.t - b.t)[0];
+    const best = [...list].sort(cmpBest)[0];
     const years = new Set(list.map(m => m.year));
     const most = [...events].sort((a, b) => b.n - a.n)[0];
     const seasonsWith = seasons.filter(s => s.arr.length >= 3);
@@ -1367,16 +1445,16 @@
       ${improved ? fact('Most improved', `${ic(improved.ev)} ${esc(improved.meta.short)} +${improved.gain} pts`, `${esc(markText(improved.first, true))} → ${esc(markText(improved.pr, true))}`) : ''}
       ${oldestPR ? fact('Oldest PR', `${ic(oldestPR.ev)} ${esc(oldestPR.meta.short)} ${esc(markText(oldestPR.pr, true))}`, `Set ${iso(oldestPR.pr.day0)} · ${ago(Date.now() - oldestPR.pr.day0)} ago`, oldestPR.pr) : ''}
       ${newestPR ? fact('Latest PR', `${ic(newestPR.event)} ${esc(newestPR.meta.short)} ${esc(markText(newestPR, true))}`, `${iso(newestPR.day0)} · ${newestPR.pts} pts`, newestPR) : ''}
-      ${busiest && busiest.length > 1 ? fact('Busiest meet', `${busiest.length} marks`, `${iso(busiest[0].day0)} · ${esc(busiest[0].location)}`, busiest[0]) : ''}
+      ${busiest && busiest.length > 1 ? fact('Busiest meet', `${busiest.length} marks`, `${meetDates(busiest)} · ${esc(busiest[0].location)}`, busiest[0]) : ''}
       ${avgPR ? fact('Average PR', `${Math.round(avgPR)} pts`, `Across ${core.length} events with 3+ marks`) : ''}
     </div>`;
 
-    const evByPR = [...events].sort((a, b) => b.pr.pts - a.pr.pts);
-    const hi = Math.ceil(Math.max(...evByPR.map(e => e.pr.pts), 1) / 100) * 100;
-    const lo = niceFloor(Math.min(...evByPR.map(e => e.topAvg)));
+    const evByAvg = [...events].sort((a, b) => b.topAvg - a.topAvg || b.pr.pts - a.pr.pts || a.meta.order - b.meta.order);
+    const hi = Math.ceil(Math.max(...evByAvg.map(e => e.pr.pts), 1) / 100) * 100;
+    const lo = niceFloor(Math.min(...evByAvg.map(e => e.topAvg)));
     const f = p => (p - lo) / Math.max(1, hi - lo);
-    h += sec('PR · top-N avg by event', numField('topN', 'Top N', 1, 50)) + `<div class="bars">${evByPR.map(e => `
-        <button class="bar-row" data-solo="${esc(e.ev)}" title="${esc(e.meta.name)} · PR ${e.pr.pts} · top-${e.topN} avg ${Math.round(e.topAvg)}">
+    h += sec('Top-N avg · PR by event', numField('topN', 'Top N', 1, 50)) + `<div class="bars">${evByAvg.map(e => `
+        <button class="bar-row" data-flip="ov:${esc(e.ev)}" data-solo="${esc(e.ev)}" title="${esc(e.meta.name)} · PR ${e.pr.pts} · top-${e.topN} avg ${Math.round(e.topAvg)}">
           ${ic(e.ev)}<span class="nm">${esc(e.meta.short)}</span>
           <span class="meter" style="color:${T.eventColor(e.ev)}"><i class="b" style="${meterW(f(e.pr.pts))}"></i><i style="${meterW(f(e.topAvg))}"></i></span>
           <span class="val">${Math.round(e.topAvg)}</span>
@@ -1414,7 +1492,7 @@
     for (const e of evs) {
       const open = state.openEvent === e.ev;
       const short = e.topN < state.topN ? `·n=${e.topN}` : '';
-      h += `<div class="ev-row${open ? ' open' : ''}" data-row="${esc(e.ev)}">
+      h += `<div class="ev-row${open ? ' open' : ''}" data-flip="ev:${esc(e.ev)}" data-row="${esc(e.ev)}">
         <button class="ev-sum" data-toggle="${esc(e.ev)}" aria-expanded="${open}">
           ${T.eventIcon(e.ev, 12)}
           <div style="min-width:0"><div class="ev-name"><span class="code">${esc(e.meta.short)}</span><span class="full">${esc(e.meta.name)}</span></div>
@@ -1496,23 +1574,34 @@
         <div class="avg"><b>${Math.round(s.avg5)}</b><span>TOP-${Math.min(5, s.n)}</span></div>
         <span class="meter" style="color:${s.avg5 === hi ? ACCENT : ink(0.5)}"><i style="${meterW((s.avg5 - lo) / Math.max(1, hi - lo))}"></i></span>
       </button>`).join('')}</div>
-      <div class="foot-note">Top-5 avg of WA pts per calendar year · scale ${lo}–${Math.round(hi)} · PRs = lifetime bests when set · click a season to zoom</div>`;
+      <div class="foot-note">Top-5 avg of WA pts per calendar year · scale ${lo}–${Math.round(hi)} · PRs = lifetime bests when set · click a season to pan the chart to it</div>`;
   }
 
   function statsTop(S) {
-    let rows = [...S.list].sort((a, b) => b.pts - a.pts || a.t - b.t);
-    if (state.topMode === 'event') { const seen = new Set(); rows = rows.filter(m => !seen.has(m.event) && seen.add(m.event)); }
+    const years = [...new Set(S.list.map(m => m.year))].sort((a, b) => a - b);
+    let rows = [...S.list].sort(cmpBest), pick = '', foot;
+    const onePer = list => { const seen = new Set(); return list.filter(m => !seen.has(m.event) && seen.add(m.event)); };
+    if (state.topMode === 'event') rows = onePer(rows);
+    if (state.topMode === 'year') {
+      if (!years.includes(state.topYear)) state.topYear = years[years.length - 1];
+      rows = onePer(rows.filter(m => m.year === state.topYear));
+      pick = `<div class="yr-pick" role="group" aria-label="Season">${years.map(y =>
+        `<button data-topyear="${y}" aria-pressed="${y === state.topYear}">${y}</button>`).join('')}</div>`;
+    }
     const total = rows.length;
     rows = rows.slice(0, state.topCount);
+    if (state.topMode === 'year') foot = `${state.topYear} season bests · ${rows.length} of ${total} events · PR = a lifetime best when set · ← → to change year`;
+    else foot = `Showing ${rows.length} of ${total}`;
+    const tag = m => state.topMode !== 'year' || !m.wasPR ? '' : `<span class="badge${m.isPR ? ' pr' : ''}">${m.isPR ? 'PR' : 'Was PR'}</span>`;
     const w = String(rows.length).length;
-    return `<div class="ev-controls">${segHTML('topMode', ['all', 'event'], v => v === 'all' ? 'All marks' : 'Best / event')}${numField('topCount', 'Show', 1, 999)}</div>
-      <div class="list">${rows.map((m, i) => `
-        <button class="list-row top-row" data-mark="${m.id}">
+    return `<div class="ev-controls">${segHTML('topMode', ['all', 'event', 'year'], v => v === 'all' ? 'All marks' : v === 'event' ? 'Best / event' : 'Best / year')}${numField('topCount', 'Show', 1, 999)}</div>
+      ${pick}<div class="list">${rows.map((m, i) => `
+        <button class="list-row top-row" data-flip="tp:${m.id}" data-mark="${m.id}">
           <span class="rk">${String(i + 1).padStart(Math.max(2, w), '0')}</span>${T.eventIcon(m.event, 12)}
-          <div class="what"><b>${esc(markText(m, true))}</b><small>${esc(m.meta.name)}</small><div>${iso(m.day0)} · ${esc(m.location)}</div></div>
+          <div class="what"><b>${esc(markText(m, true))}</b><small>${esc(m.meta.name)}</small>${tag(m)}<div>${iso(m.day0)} · ${esc(m.location)}</div></div>
           <span class="pts">${m.pts}</span>
         </button>`).join('')}</div>
-      <div class="foot-note">Showing ${rows.length} of ${total}</div>`;
+      <div class="foot-note">${foot}</div>`;
   }
 
   function bindStats() {
@@ -1537,6 +1626,13 @@
       if (isFinite(v)) nfTimer = setTimeout(() => nfSet(nf, v, true), 350);
     });
     statsBody.addEventListener('keydown', e => {
+      const yb = e.target.closest('[data-topyear]');
+      if (yb && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        e.preventDefault(); e.stopPropagation();
+        const btns = $$('[data-topyear]', statsBody), i = btns.indexOf(yb) + (e.key === 'ArrowRight' ? 1 : -1);
+        if (btns[i]) { state.topYear = +btns[i].dataset.topyear; renderStats('yr:' + btns[i].dataset.topyear); }
+        return;
+      }
       const nf = e.target.closest('.num-field');
       if (!nf || e.target.tagName !== 'INPUT') return;
       if (e.key === 'Enter') { clearTimeout(nfTimer); const v = parseInt(e.target.value, 10); if (isFinite(v)) nfSet(nf, v, true); }
@@ -1555,6 +1651,8 @@
     statsBody.addEventListener('click', e => {
       const st = e.target.closest('.num-field [data-step]');
       if (st) { const nf = st.closest('.num-field'); clearTimeout(nfTimer); nfSet(nf, (state[nf.dataset.nf] || 0) + +st.dataset.step); return; }
+      const ty = e.target.closest('[data-topyear]');
+      if (ty) { state.topYear = +ty.dataset.topyear; renderStats(); return; }
       const tog = e.target.closest('[data-toggle]');
       if (tog) { state.openEvent = state.openEvent === tog.dataset.toggle ? null : tog.dataset.toggle; renderStats(); return; }
       const s = e.target.closest('[data-solo]');
@@ -1568,15 +1666,17 @@
         return;
       }
       const mk = e.target.closest('[data-mark]');
-      if (mk) { focusMark(state.marks[+mk.dataset.mark]); return; }
+      if (mk) { focusMark(state.all[+mk.dataset.mark]); return; }
       const yr = e.target.closest('[data-year]');
       if (yr) {
         const y = +yr.dataset.year;
         const t0 = new Date(y, 0, 1).getTime(), t1 = new Date(y + 1, 0, 1).getTime();
-        let list = state.vis.filter(m => m.t >= t0 && m.t < t1);
-        if (!list.length) { setEra('all', false); state.hidden.clear(); afterFilterChange(); list = state.vis.filter(m => m.t >= t0 && m.t < t1); }
-        const d = fitDomain(list);
-        animateTo({ x0: t0 - 10 * DAY, x1: t1 + 10 * DAY, y0: d.y0, y1: d.y1 });
+        if (!state.vis.some(m => m.t >= t0 && m.t < t1)) { setEra('all', false); state.hidden.clear(); afterFilterChange(); }
+        // fixed camera: every season is the same width, 0 → just over the best visible mark of any year,
+        // so stepping through seasons pans instead of rescaling
+        const top = state.vis.length ? Math.max(...state.vis.map(m => m.pts)) : 1000;
+        const x0 = t0 - 10 * DAY;
+        animateTo({ x0, x1: x0 + 385 * DAY, y0: 0, y1: headroom(top) });
         if (isMobile()) closeStats();
       }
     });
@@ -1709,7 +1809,7 @@
       if (!b) return;
       if (b.dataset.act === 'unpin') unpin();
       else if (b.dataset.act === 'solo') { const ev = b.dataset.ev; unpin(); solo(ev); }
-      else if (b.dataset.mark) pin(state.marks[+b.dataset.mark]);
+      else if (b.dataset.mark) pin(state.all[+b.dataset.mark]);
     });
 
     document.addEventListener('keydown', onKey);
@@ -1795,7 +1895,7 @@ ${err.message}`;
     clearInterval(spinT);
     refilter();
     renderLegend();
-    state.view = fitDomain(state.vis.length ? state.vis : state.marks);
+    state.view = fitTarget();
     $('#loading').classList.add('done');
     resize();
     requestDraw();
